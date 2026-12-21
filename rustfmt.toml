@@ -1,0 +1,8 @@
+# Unstable options: the nightly toolchain (rust-toolchain.toml) has them.
+style_edition = "2024"
+max_width = 100
+imports_granularity = "Crate"
+group_imports = "StdExternalCrate"
+wrap_comments = true
+comment_width = 100
+format_code_in_doc_comments = true

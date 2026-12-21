@@ -2,15 +2,20 @@
 # CONTRIBUTING.md) also publishes the image
 # ghcr.io/vortex-dimension-digital/gitea-buildkite-bridge:X.Y.Z.
 steps:
-  - label: ":bun: Check"
+  - label: ":rust: Check"
     key: check
-    command:
-      - bun install --frozen-lockfile
-      - bun run check
+    # The same tools and task as on a developer's machine: mise installs what mise.toml
+    # and mise.lock pin, and runs `mise run check`.
+    command: |
+      curl --fail --silent --show-error https://mise.run | MISE_VERSION=v2026.11.6 sh
+      export PATH="$$HOME/.local/bin:$$PATH"
+      mise trust
+      mise install
+      mise run check
     plugins:
       - docker#v5.15.0:
-          # Keep in step with mise.toml.
-          image: oven/bun:1.5.0
+          # rustup, and the C compiler that drives the linker.
+          image: rust:1.100.1-trixie
 
   - label: ":docker: Publish"
     if: build.tag =~ /^v[0-9]/

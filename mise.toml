@@ -1,5 +1,45 @@
-# Toolchain: `mise install`. Keep Bun in step with `packageManager` and `@types/bun`
-# in package.json, the Dockerfile and .buildkite/pipeline.yml.
+# Developer tools and tasks. Every version is pinned here, and mise.lock holds the
+# download URL and checksum of each one. Rust is pinned in rust-toolchain.toml as well
+# (a test checks that both agree).
+#
+# The linker driver is the system's C compiler (cc). On NixOS, run the tasks in the
+# flake's dev shell, which brings it:
+#   nix develop -c mise run check
+
+min_version = "2026.11.6"
+
+[settings]
+lockfile = true
+
 [tools]
-bun = "1.5.0"
+rust = { version = "nightly-2026-12-21", profile = "minimal", components = "clippy,rustfmt" }
+# Mold is the linker on Linux (see [env]).
+mold = { version = "3.0.0", os = ["linux"] }
+# Licences, sources and known vulnerabilities of the dependencies (deny.toml).
+cargo-deny = "0.22.3"
+# Releases (cog.toml).
 cocogitto = "7.0.0"
+
+[env]
+# Mold links, and the compiler's front end runs on every core (nightly). Set here, not
+# in .cargo/config.toml, so the flags always come with the mold that mise brings: a
+# build outside mise, such as the image's, never asks for one it doesn't have.
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold -Z threads=0"
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold -Z threads=0"
+
+[tasks.check]
+description = "Formatting, Clippy, tests and the dependency rules: what CI runs"
+run = [
+  "cargo fmt --check",
+  "cargo clippy --all-targets --locked -- --deny warnings",
+  "cargo test --locked",
+  "cargo deny --locked check",
+]
+
+[tasks.fmt]
+description = "Format the code"
+run = "cargo fmt"
+
+[tasks.dev]
+description = "Run the bridge; it reads its settings from the environment (README.md)"
+run = "cargo run --locked --"

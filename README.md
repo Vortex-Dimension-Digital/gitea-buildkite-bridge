@@ -6,7 +6,8 @@ Run [Buildkite](https://buildkite.com) builds for [Gitea](https://about.gitea.co
 Buildkite starts builds from GitHub, GitLab and Bitbucket by itself. For any other Git server
 the wiring is yours: something has to call Buildkite's API when code is pushed, and something has
 to tell the Git server how the build went. This bridge does both for Gitea and Forgejo. It is one
-small, stateless service: no database, and no list of repositories to keep.
+small, stateless program, a static executable of a few megabytes: no database, and no list of
+repositories to keep.
 
 ```
                  push, tag, pull request                       create build
@@ -69,8 +70,9 @@ scheduled builds or the **New Build** button, get statuses too, once their commi
 
 ### 2. Run the bridge
 
-The image is `ghcr.io/vortex-dimension-digital/gitea-buildkite-bridge`, for amd64 and arm64,
-tagged with every release (`0.1.0`) and `latest`:
+The image is `ghcr.io/vortex-dimension-digital/gitea-buildkite-bridge`: one static executable on
+[distroless](https://github.com/GoogleContainerTools/distroless), under 10 MB, for amd64 and
+arm64. It is tagged with every release (`0.1.0`) and `latest`:
 
 ```sh
 docker run -d --name gitea-buildkite-bridge -p 8080:8080 \
@@ -131,13 +133,14 @@ The bridge answers every delivery with what it did, or why it did nothing:
 ```
 
 Gitea shows those answers under the webhook's _Recent Deliveries_, and Buildkite under the
-webhook's _Request logs_. The bridge logs them too, one JSON line each. When Buildkite or Gitea
+webhook's _Request logs_. The bridge logs them too, one line each. When Buildkite or Gitea
 fails, the bridge answers `502` with the error, and the delivery shows as failed: redeliver it
 from Gitea once fixed.
 
 ## Configuration
 
-Environment variables, all required except `PORT`:
+Environment variables, or the matching flags (`gitea-buildkite-bridge --help`). All are required
+except `PORT`:
 
 | Variable                  | Value                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------ |
@@ -149,7 +152,12 @@ Environment variables, all required except `PORT`:
 | `BUILDKITE_WEBHOOK_TOKEN` | Token of the Buildkite webhook notification service                            |
 | `PORT`                    | Port to listen on. Default `8080`                                              |
 
-One bridge serves one Gitea instance and one Buildkite organization.
+One bridge serves one Gitea instance and one Buildkite organization. `RUST_LOG` filters the logs
+(`info` by default).
+
+The bridge trusts the CA certificates of the system, which the image carries. For a Gitea behind a
+private CA, set `SSL_CERT_FILE` to a PEM bundle with your CA and the public ones: it replaces the
+system's certificates, and Buildkite's API needs a public one.
 
 ## Security
 
@@ -159,7 +167,8 @@ One bridge serves one Gitea instance and one Buildkite organization.
 - Whoever holds the Gitea webhook secret can start builds of any commit, branch or tag in the
   pipelines that build Gitea repositories, release builds included. Guard it like the
   Buildkite token: set on an organization webhook, repository admins never see it.
-- Give each token only the scopes above.
+- Give each token only the scopes above, and pass the secrets as environment variables rather than
+  flags, which other users of the machine can read in the process list.
 - Only `/buildkite` has to be reachable from the internet; keep `/gitea` reachable from Gitea only
   if you can.
 
@@ -167,12 +176,17 @@ Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
 
 ## Development
 
+The bridge is written in Rust, on a pinned nightly toolchain, and links with
+[mold](https://github.com/rui314/mold). [mise](https://mise.jdx.dev) brings all of it:
+
 ```sh
-mise install    # Bun and cocogitto, pinned in mise.toml
-bun install
-bun run check   # lint, formatting, types and tests
-bun run dev     # restarts on every change; needs the environment variables above
+mise install     # Rust, mold, cargo-deny and cocogitto, as mise.toml and mise.lock pin them
+mise run check   # formatting, Clippy, tests and the dependency rules: what CI runs
+mise run dev     # runs the bridge; it needs the environment variables above
 ```
+
+The linker driver is the system's C compiler. On NixOS, run the tasks in the flake's dev shell,
+which brings it: `nix develop -c mise run check`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the conventions and releases.
 
