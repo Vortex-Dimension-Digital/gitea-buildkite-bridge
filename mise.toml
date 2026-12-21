@@ -1,0 +1,5 @@
+# Toolchain: `mise install`. Keep Bun in step with `packageManager` and `@types/bun`
+# in package.json, the Dockerfile and .buildkite/pipeline.yml.
+[tools]
+bun = "1.5.0"
+cocogitto = "7.0.0"

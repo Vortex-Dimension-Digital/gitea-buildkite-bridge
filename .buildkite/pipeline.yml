@@ -1,0 +1,21 @@
+# Every push and pull request runs the checks. A vX.Y.Z tag (`cog bump`, see
+# CONTRIBUTING.md) also publishes the image
+# ghcr.io/vortex-dimension-digital/gitea-buildkite-bridge:X.Y.Z.
+steps:
+  - label: ":bun: Check"
+    key: check
+    command:
+      - bun install --frozen-lockfile
+      - bun run check
+    plugins:
+      - docker#v5.15.0:
+          # Keep in step with mise.toml.
+          image: oven/bun:1.5.0
+
+  - label: ":docker: Publish"
+    if: build.tag =~ /^v[0-9]/
+    depends_on: check
+    secrets:
+      - GHCR_USERNAME
+      - GHCR_TOKEN
+    command: .buildkite/publish.sh

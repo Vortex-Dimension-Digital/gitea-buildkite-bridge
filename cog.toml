@@ -1,0 +1,17 @@
+# Releases (cocogitto): `cog bump --auto` (or --patch, --minor, --major; --dry-run only
+# prints the version). Tags vX.Y.Z on an up-to-date, clean main, pushes the tag and creates
+# the GitHub release with its notes. Buildkite then publishes the image X.Y.Z.
+tag_prefix = "v"
+branch_whitelist = ["main"]
+# The version lives only in the tag: no bump commit, no CHANGELOG.md.
+disable_bump_commit = true
+disable_changelog = true
+
+pre_bump_hooks = [
+	"git fetch --quiet --tags origin main",
+	'[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "main differs from origin/main: pull or push first" >&2; exit 1; }',
+]
+post_bump_hooks = [
+	"git push --quiet origin {{version_tag}}",
+	'gh release create {{version_tag}} --title {{version_tag}} --notes "$(cog changelog --at {{version_tag}})"',
+]

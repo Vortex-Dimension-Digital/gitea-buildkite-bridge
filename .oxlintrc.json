@@ -1,0 +1,4 @@
+{
+	"plugins": ["typescript", "unicorn", "oxc"],
+	"options": { "typeAware": true, "denyWarnings": true }
+}
