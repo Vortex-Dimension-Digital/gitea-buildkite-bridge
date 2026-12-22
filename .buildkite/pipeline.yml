@@ -1,10 +1,9 @@
 # Every push and pull request runs the checks. A vX.Y.Z tag (`cog bump`, see
 # CONTRIBUTING.md) also publishes the image
 # ghcr.io/vortex-dimension-digital/gitea-buildkite-bridge:X.Y.Z.
-
-# A Buildkite hosted queue (Linux): the steps need Docker, which its agents have.
-agents:
-  queue: hosted-linux
+#
+# The steps run on the cluster's default queue: Buildkite's hosted agents, Linux on x86-64,
+# which have Docker.
 
 steps:
   - label: ":rust: Check"
