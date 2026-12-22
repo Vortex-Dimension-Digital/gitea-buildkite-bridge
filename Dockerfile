@@ -4,7 +4,8 @@
 # aws-lc's C and links, for any target. Rust is the nightly of rust-toolchain.toml.
 FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie AS build
 ARG BUILDARCH
-# Bumping either one: their checksums for x86_64 and aarch64 go below too.
+# Bumping either one: their checksums for x86_64 and aarch64 go below too. Zig comes from one of
+# its community mirrors, as ziglang.org asks of CI (and is slow), and from there if that fails.
 ARG ZIG_VERSION=0.17.1
 ARG CARGO_ZIGBUILD_VERSION=0.25.1
 RUN apt-get update \
@@ -19,8 +20,9 @@ RUN apt-get update \
 			zigbuild_sha256=87ebabb438bd71cc31c1a8602dd9e1d7c227f84aa120f85d57b3477d3bab9c38 ;; \
 		*) echo "no zig for a $BUILDARCH builder" >&2; exit 1 ;; \
 	esac \
-	&& curl --fail --silent --show-error --location --output /tmp/zig.tar.xz \
-		"https://ziglang.org/download/$ZIG_VERSION/zig-$arch-linux-$ZIG_VERSION.tar.xz" \
+	&& zig="zig-$arch-linux-$ZIG_VERSION.tar.xz" \
+	&& { curl --fail --silent --show-error --location --output /tmp/zig.tar.xz "https://zig.linus.dev/zig/$zig" \
+		|| curl --fail --silent --show-error --location --output /tmp/zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/$zig"; } \
 	&& echo "$zig_sha256  /tmp/zig.tar.xz" | sha256sum --check --quiet \
 	&& mkdir /opt/zig \
 	&& tar --extract --file /tmp/zig.tar.xz --directory /opt/zig --strip-components 1 \

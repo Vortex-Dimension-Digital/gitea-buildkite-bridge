@@ -12,8 +12,10 @@ steps:
     # The same tools and task as on a developer's machine: mise installs what mise.toml
     # and mise.lock pin, and runs `mise run check`.
     command: |
-      curl --fail --silent --show-error https://mise.run | MISE_VERSION=v2026.11.6 sh
-      export PATH="$$HOME/.local/bin:$$PATH"
+      curl --fail --silent --show-error --location --output /tmp/mise.tar.xz \
+        https://github.com/jdx/mise/releases/download/v2026.11.6/mise-v2026.11.6-linux-x64.tar.xz
+      echo "1e89f97178ad12c1146bdbb391fd0352037f473e133f13343705c761c4bd5c29  /tmp/mise.tar.xz" | sha256sum --check --quiet
+      tar --extract --file /tmp/mise.tar.xz --directory /usr/local --strip-components 1 mise/bin/mise
       mise trust
       mise install
       mise run check
