@@ -75,8 +75,8 @@ scheduled builds or the **New Build** button, get statuses too, once their commi
 ### 2. Run the bridge
 
 The image is `ghcr.io/vortex-dimension-digital/gitea-buildkite-bridge`: one static executable on
-[distroless](https://github.com/GoogleContainerTools/distroless), under 10 MB, for amd64 and
-arm64. It is tagged with every release (`0.1.0`) and `latest`:
+[distroless](https://github.com/GoogleContainerTools/distroless), under 10 MB, for x86-64 (on arm64,
+build it from the `Dockerfile`). It is tagged with every release (`0.1.0`) and `latest`:
 
 ```sh
 docker run -d --name gitea-buildkite-bridge -p 8080:8080 \

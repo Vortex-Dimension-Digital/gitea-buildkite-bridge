@@ -50,6 +50,4 @@ cog bump --auto --dry-run  # only prints the next version
 
 It pushes the tag `vX.Y.Z` and creates the GitHub release with its notes. Buildkite builds the
 tag and, once the checks pass, publishes `ghcr.io/vortex-dimension-digital/gitea-buildkite-bridge`
-as `X.Y.Z` and `latest` (`.buildkite/publish.sh`). The image is a static executable for amd64 and
-arm64, cross-compiled with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
-(`Dockerfile`).
+as `X.Y.Z` and `latest` (`.buildkite/publish.sh`).
