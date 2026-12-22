@@ -9,13 +9,12 @@ use serde::{Deserialize, Serialize};
 use crate::gitea::CommitState;
 
 /// The body of Buildkite's "Create a build" request.
-#[derive(Serialize, Default, Clone, Debug, PartialEq)]
+#[derive(Serialize, Default, Debug, PartialEq)]
 pub(crate) struct BuildRequest {
     pub commit: String,
     pub branch: String,
     pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<Author>,
+    pub author: Author,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -23,12 +22,10 @@ pub(crate) struct BuildRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_base_branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pull_request_repository: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_labels: Option<Vec<String>>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
 pub(crate) struct Author {
     pub name: String,
     pub email: String,
@@ -70,22 +67,19 @@ pub(crate) enum BuildOutcome {
 /// Buildkite's REST API, for one organization.
 pub(crate) struct Buildkite {
     http: Client,
-    api: Url,
     organization: Url,
     token: String,
 }
 
 impl Buildkite {
-    pub fn new(http: Client, api: Url, organization: &str, token: &str) -> Self {
-        let mut url = api.clone();
-        url.path_segments_mut()
+    pub fn new(http: Client, mut api: Url, organization: &str, token: &str) -> Self {
+        api.path_segments_mut()
             .expect("an http(s) URL has a path")
             .pop_if_empty()
             .extend(["v2", "organizations", organization]);
         Self {
             http,
-            api,
-            organization: url,
+            organization: api,
             token: token.to_owned(),
         }
     }
@@ -124,7 +118,7 @@ impl Buildkite {
             let next = next_page(response.headers());
             pipelines.extend(response.json::<Vec<Pipeline>>().await?);
             // The token only goes back to Buildkite's API, whatever the link says.
-            match next.filter(|next| next.origin() == self.api.origin()) {
+            match next.filter(|next| next.origin() == self.organization.origin()) {
                 Some(next) => url = next,
                 None => return Ok(pipelines),
             }
@@ -303,18 +297,5 @@ mod tests {
             "https://api.buildkite.com/v2/x?page=2"
         );
         assert_eq!(next_page(&HeaderMap::new()), None);
-    }
-
-    #[test]
-    fn build_request_leaves_out_what_it_lacks() {
-        let build = BuildRequest {
-            commit: "abc".into(),
-            branch: "main".into(),
-            ..BuildRequest::default()
-        };
-        assert_eq!(
-            serde_json::to_value(&build).unwrap(),
-            serde_json::json!({ "commit": "abc", "branch": "main", "message": "" })
-        );
     }
 }

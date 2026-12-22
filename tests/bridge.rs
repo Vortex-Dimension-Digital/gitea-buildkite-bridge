@@ -9,7 +9,10 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri, header::LINK},
+    http::{
+        HeaderMap, Method, StatusCode, Uri,
+        header::{LINK, LOCATION},
+    },
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -138,22 +141,23 @@ struct Harness {
 
 async fn start() -> Harness {
     let log = Log::default();
+    let gitea = Router::new()
+        .route("/api/v1/repos/{owner}/{name}", get(gitea_repository))
+        .route(
+            "/api/v1/repos/{owner}/{name}/statuses/{sha}",
+            post(set_status),
+        )
+        .with_state(log.clone());
+    start_with(serve(gitea).await, log).await
+}
+
+async fn start_with(gitea: Url, log: Log) -> Harness {
     let buildkite = serve(
         Router::new()
             .route("/v2/organizations/acme/pipelines", get(list_pipelines))
             .route(
                 "/v2/organizations/acme/pipelines/{slug}/builds",
                 post(create_build),
-            )
-            .with_state(log.clone()),
-    )
-    .await;
-    let gitea = serve(
-        Router::new()
-            .route("/api/v1/repos/{owner}/{name}", get(gitea_repository))
-            .route(
-                "/api/v1/repos/{owner}/{name}/statuses/{sha}",
-                post(set_status),
             )
             .with_state(log.clone()),
     )
@@ -271,9 +275,12 @@ async fn a_push_is_built_in_every_pipeline_of_the_repository() {
         "message": "fix: the thing",
         "author": { "name": "Ada", "email": "ada@example.com" },
     });
+    // They're created at the same time, so either may arrive first.
+    let mut recorded = harness.recorded();
+    recorded.sort_by(|a, b| a.path.cmp(&b.path));
     assert_eq!(
-        harness.recorded(),
-        ["app", "app-release"].map(|slug| Recorded {
+        recorded,
+        ["app-release", "app"].map(|slug| Recorded {
             method: Method::POST,
             path: format!("/v2/organizations/acme/pipelines/{slug}/builds"),
             authorization: Some("Bearer buildkite-token".into()),
@@ -381,6 +388,30 @@ async fn a_build_state_becomes_a_commit_status() {
             }),
         }]
     );
+}
+
+#[tokio::test]
+async fn a_redirect_from_gitea_answers_502_instead_of_losing_the_status() {
+    // A GITEA_URL with http:// on a Gitea that redirects to https://: following it would turn
+    // the POST into a GET, which succeeds and sets nothing.
+    let redirecting = Router::new()
+        .route("/api/v1/repos/{owner}/{name}", get(gitea_repository))
+        .route(
+            "/api/v1/repos/{owner}/{name}/statuses/{sha}",
+            post(async || (StatusCode::MOVED_PERMANENTLY, [(LOCATION, "/elsewhere")])),
+        )
+        .route("/elsewhere", get(async || "[]"));
+    let harness = start_with(serve(redirecting).await, Log::default()).await;
+
+    let (status, _) = harness
+        .buildkite_sends(
+            "build.finished",
+            &finished("git@gitea.example.com:acme/app.git"),
+            "buildkite-webhook-token",
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]

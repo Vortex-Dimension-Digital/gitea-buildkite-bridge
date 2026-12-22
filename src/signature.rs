@@ -3,7 +3,6 @@
 use axum::http::HeaderMap;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-use subtle::ConstantTimeEq;
 
 /// How old a signed Buildkite delivery may be before it counts as a replay.
 const MAX_SIGNATURE_AGE_SECONDS: u64 = 5 * 60;
@@ -17,11 +16,9 @@ pub(crate) fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
 }
 
 /// Gitea signs the raw body with the webhook's secret: HMAC-SHA256, hex encoded. Forgejo sends
-/// the same signature under its own header too.
+/// the same header.
 pub(crate) fn verify_gitea(headers: &HeaderMap, body: &[u8], secret: &str) -> bool {
-    let Some(signature) =
-        header(headers, "x-gitea-signature").or_else(|| header(headers, "x-forgejo-signature"))
-    else {
+    let Some(signature) = header(headers, "x-gitea-signature") else {
         return false;
     };
     let Ok(signature) = hex::decode(signature) else {
@@ -32,14 +29,14 @@ pub(crate) fn verify_gitea(headers: &HeaderMap, body: &[u8], secret: &str) -> bo
     mac.verify_slice(&signature).is_ok()
 }
 
-/// Buildkite sends the webhook's token either as it is (`X-Buildkite-Token`) or as the key of
-/// an HMAC-SHA256 of `<timestamp>.<body>` (`X-Buildkite-Signature: timestamp=…,signature=…`).
-/// A signature older than five minutes is refused, so a captured delivery can't be replayed.
+/// Buildkite signs `<timestamp>.<body>` with the webhook's token: HMAC-SHA256, sent as
+/// `X-Buildkite-Signature: timestamp=…,signature=…`. A signature older than five minutes is
+/// refused, so a captured delivery can't be replayed. The webhook can send the token itself
+/// instead, which isn't accepted: whoever reads one delivery could then forge any other.
 /// `now` is in seconds since the Unix epoch.
 pub(crate) fn verify_buildkite(headers: &HeaderMap, body: &[u8], token: &str, now: u64) -> bool {
     let Some(signature) = header(headers, "x-buildkite-signature") else {
-        return header(headers, "x-buildkite-token")
-            .is_some_and(|sent| sent.as_bytes().ct_eq(token.as_bytes()).into());
+        return false;
     };
     let (mut timestamp, mut expected) = (None, None);
     for field in signature.split(',') {
@@ -104,12 +101,6 @@ mod tests {
     }
 
     #[test]
-    fn forgejo_header_is_accepted() {
-        let signed = headers("x-forgejo-signature", &sign("secret", BODY));
-        assert!(verify_gitea(&signed, BODY, "secret"));
-    }
-
-    #[test]
     fn gitea_signature_with_another_secret_or_body_is_refused() {
         let signed = headers("x-gitea-signature", &sign("secret", BODY));
         assert!(!verify_gitea(&signed, BODY, "other"));
@@ -155,10 +146,8 @@ mod tests {
     }
 
     #[test]
-    fn plain_buildkite_token_is_accepted_and_only_that_one() {
-        let sent = |token| headers("x-buildkite-token", token);
-        assert!(verify_buildkite(&sent("token"), BODY, "token", NOW));
-        assert!(!verify_buildkite(&sent("other"), BODY, "token", NOW));
-        assert!(!verify_buildkite(&HeaderMap::new(), BODY, "token", NOW));
+    fn unsigned_buildkite_delivery_is_refused() {
+        let plain_token = headers("x-buildkite-token", "token");
+        assert!(!verify_buildkite(&plain_token, BODY, "token", NOW));
     }
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::buildkite::{Author, BuildRequest};
 
 /// The parts of a repository in Gitea's payloads and API that the bridge reads.
-#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Debug, PartialEq)]
 pub(crate) struct Repository {
     pub full_name: String,
     pub clone_url: String,
@@ -20,9 +20,8 @@ pub(crate) struct Repository {
 #[derive(Deserialize)]
 struct Push {
     r#ref: String,
-    /// The ref's new object: for an annotated tag, the tag object rather than the commit.
-    after: String,
-    /// The commit the ref points to: Gitea peels annotated tags.
+    /// The commit the ref points to now: the tagged one for an annotated tag, whose own object is
+    /// in `after`. None when the ref was deleted.
     head_commit: Option<Commit>,
     repository: Repository,
 }
@@ -31,7 +30,7 @@ struct Push {
 struct Commit {
     id: String,
     message: String,
-    author: Option<Author>,
+    author: Author,
 }
 
 #[derive(Deserialize)]
@@ -40,13 +39,13 @@ struct PullRequestEvent {
     number: u64,
     pull_request: PullRequest,
     repository: Repository,
-    sender: Option<User>,
+    sender: User,
 }
 
 #[derive(Deserialize)]
 struct PullRequest {
     title: String,
-    labels: Option<Vec<Label>>,
+    labels: Vec<Label>,
     head: Head,
     base: Base,
 }
@@ -71,9 +70,7 @@ struct Label {
 #[derive(Deserialize)]
 struct User {
     login: String,
-    #[serde(default)]
     full_name: String,
-    #[serde(default)]
     email: String,
 }
 
@@ -101,39 +98,30 @@ pub(crate) fn trigger_for(event: &str, body: &[u8]) -> serde_json::Result<Trigge
 }
 
 fn trigger_for_push(push: Push) -> Trigger {
-    if push.after.bytes().all(|byte| byte == b'0') {
+    let Some(commit) = push.head_commit else {
         return Trigger::Ignored(format!("{} was deleted", push.r#ref));
-    }
-    let (commit, message, author) = match push.head_commit {
-        Some(commit) => (commit.id, commit.message.trim().to_owned(), commit.author),
-        None => (push.after, String::new(), None),
     };
-    let build = |branch: &str, env: BTreeMap<String, String>| BuildRequest {
-        commit,
-        branch: branch.to_owned(),
-        message,
-        author,
-        env,
-        ..BuildRequest::default()
-    };
-    if let Some(branch) = push.r#ref.strip_prefix("refs/heads/") {
-        let build = build(branch, BTreeMap::new());
-        return Trigger::Build {
-            repository: push.repository,
-            build,
-        };
-    }
-    if let Some(tag) = push.r#ref.strip_prefix("refs/tags/") {
-        let build = build(
+    let (branch, env) = if let Some(branch) = push.r#ref.strip_prefix("refs/heads/") {
+        (branch, BTreeMap::new())
+    } else if let Some(tag) = push.r#ref.strip_prefix("refs/tags/") {
+        (
             tag,
             BTreeMap::from([("BUILDKITE_TAG".to_owned(), tag.to_owned())]),
-        );
-        return Trigger::Build {
-            repository: push.repository,
-            build,
-        };
+        )
+    } else {
+        return Trigger::Ignored(format!("{} is neither a branch nor a tag", push.r#ref));
+    };
+    Trigger::Build {
+        repository: push.repository,
+        build: BuildRequest {
+            commit: commit.id,
+            branch: branch.to_owned(),
+            message: commit.message.trim().to_owned(),
+            author: commit.author,
+            env,
+            ..BuildRequest::default()
+        },
     }
-    Trigger::Ignored(format!("{} is neither a branch nor a tag", push.r#ref))
 }
 
 fn trigger_for_pull_request(event: PullRequestEvent) -> Trigger {
@@ -147,41 +135,38 @@ fn trigger_for_pull_request(event: PullRequestEvent) -> Trigger {
         sender,
         ..
     } = event;
-    let author = sender
-        .filter(|sender| !sender.email.is_empty())
-        .map(|sender| Author {
+    // Anyone who can read the repository can open a pull request from a fork, or with AGit
+    // (`refs/pull/<number>/head`), and a build would run their code on the agents. Pushing a
+    // branch to the repository takes write access.
+    let from_own_branch = pr
+        .head
+        .repo
+        .is_some_and(|head| head.full_name == repository.full_name)
+        && !pr.head.r#ref.starts_with("refs/");
+    if !from_own_branch {
+        return Trigger::Ignored("pull request from outside the repository".to_owned());
+    }
+    let build = BuildRequest {
+        commit: pr.head.sha,
+        branch: pr.head.r#ref,
+        message: pr.title,
+        author: Author {
             name: if sender.full_name.is_empty() {
                 sender.login
             } else {
                 sender.full_name
             },
             email: sender.email,
-        });
-    let fork = pr
-        .head
-        .repo
-        .filter(|head| head.full_name != repository.full_name);
-    let build = BuildRequest {
-        commit: pr.head.sha,
-        branch: pr.head.r#ref,
-        message: pr.title,
-        author,
-        // The base repository serves every pull request's head under this ref, forks'
-        // included, so the agent fetches the commit without access to the fork.
+        },
+        // Gitea keeps this ref after the branch is deleted, so a build that starts late still
+        // finds its commit.
         env: BTreeMap::from([(
             "BUILDKITE_REFSPEC".to_owned(),
             format!("refs/pull/{number}/head"),
         )]),
         pull_request_id: Some(number),
         pull_request_base_branch: Some(pr.base.r#ref),
-        pull_request_repository: fork.map(|fork| fork.clone_url),
-        pull_request_labels: Some(
-            pr.labels
-                .unwrap_or_default()
-                .into_iter()
-                .map(|label| label.name)
-                .collect(),
-        ),
+        pull_request_labels: Some(pr.labels.into_iter().map(|label| label.name).collect()),
     };
     Trigger::Build { repository, build }
 }
@@ -324,7 +309,7 @@ mod tests {
                     commit: SHA.into(),
                     branch: "main".into(),
                     message: "fix: the thing".into(),
-                    author: Some(ada()),
+                    author: ada(),
                     ..BuildRequest::default()
                 },
             }
@@ -341,7 +326,7 @@ mod tests {
                 commit: SHA.into(),
                 branch: "v1.2.0".into(),
                 message: "fix: the thing".into(),
-                author: Some(ada()),
+                author: ada(),
                 env: BTreeMap::from([("BUILDKITE_TAG".into(), "v1.2.0".into())]),
                 ..BuildRequest::default()
             }
@@ -386,14 +371,13 @@ mod tests {
                     commit: SHA.into(),
                     branch: "faster".into(),
                     message: "Make it faster".into(),
-                    author: Some(Author {
+                    author: Author {
                         name: "Ada Lovelace".into(),
                         email: "ada@example.com".into()
-                    }),
+                    },
                     env: BTreeMap::from([("BUILDKITE_REFSPEC".into(), "refs/pull/42/head".into())]),
                     pull_request_id: Some(42),
                     pull_request_base_branch: Some("main".into()),
-                    pull_request_repository: None,
                     pull_request_labels: Some(vec!["perf".into()]),
                 },
                 "{action}"
@@ -402,24 +386,22 @@ mod tests {
     }
 
     #[test]
-    fn pull_request_from_a_fork_names_the_fork() {
-        let fork = json!({
-            "full_name": "ada/app",
-            "clone_url": "https://gitea.example.com/ada/app.git",
-            "ssh_url": "git@gitea.example.com:ada/app.git",
-        });
-        let build = build(trigger("pull_request", &pull_request("opened", &fork)));
-        assert_eq!(
-            build.pull_request_repository.as_deref(),
-            Some("https://gitea.example.com/ada/app.git")
-        );
-    }
-
-    #[test]
-    fn pull_request_without_the_senders_email_leaves_the_author_to_buildkite() {
-        let mut event = pull_request("opened", &repository());
-        event["sender"] = json!({ "login": "ada", "email": "" });
-        assert_eq!(build(trigger("pull_request", &event)).author, None);
+    fn pull_request_from_outside_the_repository_builds_nothing() {
+        let mut fork = repository();
+        fork["full_name"] = json!("eve/app");
+        // AGit's names the repository itself, though its author may only be able to read it.
+        let mut agit = pull_request("opened", &repository());
+        agit["pull_request"]["head"]["ref"] = json!("refs/pull/42/head");
+        for event in [
+            pull_request("opened", &fork),
+            pull_request("opened", &Value::Null),
+            agit,
+        ] {
+            assert_eq!(
+                trigger("pull_request", &event),
+                Trigger::Ignored("pull request from outside the repository".into())
+            );
+        }
     }
 
     #[test]

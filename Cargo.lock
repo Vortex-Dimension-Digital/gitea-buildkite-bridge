@@ -132,7 +132,6 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
@@ -151,7 +150,6 @@ dependencies = [
  "sync_wrapper",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
@@ -453,13 +451,13 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "futures-util",
  "hex",
  "hmac",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
- "subtle",
  "tokio",
  "tracing",
  "tracing-subscriber",

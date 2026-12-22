@@ -28,12 +28,16 @@ configure per repository in the bridge.
 
 ## What gets built
 
-| Gitea event                                   | Buildkite build                                                                                                                                                                                              |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Push to a branch                              | The pushed commit, on that branch, with its message and author.                                                                                                                                              |
-| Push of a tag                                 | The tagged commit (annotated tags included), with `branch` set to the tag's name and `BUILDKITE_TAG` in the build's environment.                                                                             |
-| Pull request opened, reopened or synchronized | The head commit, on the head branch, with the pull request's number, base branch and labels. `BUILDKITE_REFSPEC=refs/pull/<number>/head` in the build's environment lets the agent fetch it, from forks too. |
-| Deletion of a branch or tag, any other event  | Nothing.                                                                                                                                                                                                     |
+| Gitea event                                   | Buildkite build                                                                                                                                                                                                                                |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Push to a branch                              | The pushed commit, on that branch, with its message and author.                                                                                                                                                                                |
+| Push of a tag                                 | The tagged commit (annotated tags included), with `branch` set to the tag's name and `BUILDKITE_TAG` in the build's environment.                                                                                                               |
+| Pull request opened, reopened or synchronized | The head commit, on the head branch, with the pull request's number, base branch and labels, if that branch is the repository's own. `BUILDKITE_REFSPEC=refs/pull/<number>/head` in the build's environment tells the agent where to fetch it. |
+| Deletion of a branch or tag, any other event  | Nothing.                                                                                                                                                                                                                                       |
+
+Pull requests from forks, or opened with [AGit](https://docs.gitea.com/usage/issues-prs/agit/), aren't built:
+anyone who can read the repository can open one, and a build would run their code on your agents,
+within reach of your secrets. To build one, push its branch to the repository.
 
 Builds still go through the pipeline's own rules: when Buildkite turns one down (a branch filter,
 `[skip ci]` in the message, a build conditional…), the bridge answers with Buildkite's reason,
@@ -108,13 +112,17 @@ webhook (_Webhooks → Add webhook → Gitea_; on Forgejo, _Forgejo_):
 - **Branch filter:** the pushes to build. Gitea matches branches by name and tags by their full ref,
   so `{main,refs/tags/v*}` builds pushes to `main` and `v*` tags. Pull requests aren't filtered.
 
+Gitea and Forgejo don't deliver webhooks to private addresses unless told to. If the bridge has one,
+allow it in the server's `app.ini`: `ALLOWED_HOST_LIST`, under `[webhook]` or, since Gitea 28,
+under `[security]`. It takes `private`, `loopback` or a CIDR range.
+
 ### 5. Buildkite webhook
 
 In _Organization Settings → Notification Services_, add a **Webhook**:
 
 - **Webhook URL:** `https://bridge.example.com/buildkite`
-- **Token:** the second secret (`BUILDKITE_WEBHOOK_TOKEN`), sent as an HMAC signature
-  (recommended) or as a plain token
+- **Token:** the second secret (`BUILDKITE_WEBHOOK_TOKEN`), sent as an **HMAC signature**. By
+  default Buildkite sends the token itself, which the bridge refuses
 - **Events:** `build.scheduled`, `build.running`, `build.failing`, `build.finished` and
   `build.skipped`
 - **Pipelines:** all, or the ones that build Gitea repositories
@@ -161,12 +169,16 @@ system's certificates, and Buildkite's API needs a public one.
 
 ## Security
 
-- Every delivery is verified before it's read: Gitea's HMAC-SHA256 signature of the body, and
-  Buildkite's signature or token. A Buildkite signature older than five minutes is refused, so a
-  captured delivery can't be replayed. Anything else gets `401`.
+- Every delivery's HMAC-SHA256 signature is verified before it's read; without a valid one, it gets
+  `401`. A Buildkite signature older than five minutes is refused, so a captured delivery can't be
+  replayed.
+- Only code from people who can push to the repository is built: see
+  [What gets built](#what-gets-built).
 - Whoever holds the Gitea webhook secret can start builds of any commit, branch or tag in the
   pipelines that build Gitea repositories, release builds included. Guard it like the
   Buildkite token: set on an organization webhook, repository admins never see it.
+- The tokens only go to `GITEA_URL` and `api.buildkite.com`: the bridge follows no redirects. Set
+  `GITEA_URL` to the address that answers, with `https://` if Gitea redirects to it.
 - Give each token only the scopes above, and pass the secrets as environment variables rather than
   flags, which other users of the machine can read in the process list.
 - Only `/buildkite` has to be reachable from the internet; keep `/gitea` reachable from Gitea only

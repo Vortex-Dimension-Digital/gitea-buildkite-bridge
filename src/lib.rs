@@ -21,6 +21,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::future::join_all;
+use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -79,6 +81,8 @@ fn http_client() -> reqwest::Client {
             ")"
         ))
         .timeout(Duration::from_secs(10))
+        // Following one turns a POST into a GET, which succeeds without doing anything.
+        .redirect(Policy::none())
         .build()
         .expect("the HTTP client's settings are valid")
 }
@@ -92,9 +96,7 @@ async fn on_gitea_event(
     if !verify_gitea(&headers, &body, &bridge.config.gitea_webhook_secret) {
         return Ok(refuse("invalid signature"));
     }
-    let event = header(&headers, "x-gitea-event")
-        .or_else(|| header(&headers, "x-forgejo-event"))
-        .unwrap_or_default();
+    let event = header(&headers, "x-gitea-event").unwrap_or_default();
     let (repository, build) = match trigger_for(event, &body) {
         Ok(Trigger::Build { repository, build }) => (repository, build),
         Ok(Trigger::Ignored(reason)) => {
@@ -124,17 +126,22 @@ async fn on_gitea_event(
         return Ok(answer(StatusCode::OK, json!({ "ignored": reason })));
     }
 
-    let mut failed = false;
-    let mut builds = Vec::with_capacity(pipelines.len());
-    for pipeline in &pipelines {
-        match bridge.buildkite.create_build(&pipeline.slug, &build).await {
-            Ok(outcome) => builds.push(json!(outcome)),
-            Err(error) => {
-                failed = true;
-                builds.push(json!({ "pipeline": pipeline.slug, "error": format!("{error:#}") }));
-            }
-        }
-    }
+    // All at once: Gitea waits five seconds for the answer, however many pipelines there are.
+    let outcomes = join_all(
+        pipelines
+            .iter()
+            .map(|pipeline| bridge.buildkite.create_build(&pipeline.slug, &build)),
+    )
+    .await;
+    let failed = outcomes.iter().any(Result::is_err);
+    let builds: Vec<Value> = pipelines
+        .iter()
+        .zip(outcomes)
+        .map(|(pipeline, outcome)| match outcome {
+            Ok(outcome) => json!(outcome),
+            Err(error) => json!({ "pipeline": pipeline.slug, "error": format!("{error:#}") }),
+        })
+        .collect();
     let status = if failed {
         StatusCode::BAD_GATEWAY
     } else {
@@ -167,7 +174,9 @@ async fn on_buildkite_event(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     if !verify_buildkite(&headers, &body, &bridge.config.buildkite_webhook_token, now) {
-        return Ok(refuse("invalid token or signature"));
+        return Ok(refuse(
+            "invalid signature: the webhook has to send its token as an HMAC signature",
+        ));
     }
     let event = header(&headers, "x-buildkite-event").unwrap_or_default();
     if !event.starts_with("build.") {
